@@ -1,0 +1,6 @@
+{
+  "name": "Abonelik Dedektifi",
+  "description": "Tekrarlayan aboneliklerini takip et, fatura ve dekontları tara, fiyat artışlarını yakala ve tasarruf potansiyelini keşfet.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

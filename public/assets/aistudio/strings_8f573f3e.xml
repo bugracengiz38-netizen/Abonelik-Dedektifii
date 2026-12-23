@@ -1,0 +1,63 @@
+<resources>
+    <string name="app_name">Abonelik Dedektifi</string>
+
+    <!-- Navigasyon -->
+    <string name="nav_dashboard">Panel</string>
+    <string name="nav_subscriptions">Abonelikler</string>
+    <string name="nav_savings">Tasarruf</string>
+    <string name="action_add_subscription">Abonelik Ekle</string>
+    <string name="action_back">Geri</string>
+    <string name="action_save">Kaydet</string>
+    <string name="action_update">Güncelle</string>
+    <string name="action_delete">Sil</string>
+    <string name="action_cancel">İptal</string>
+    <string name="action_edit">Düzenle</string>
+
+    <!-- Panel -->
+    <string name="dashboard_monthly_load">Aylık Yük</string>
+    <string name="dashboard_yearly_load">Yıllık Projeksiyon</string>
+    <string name="dashboard_active_count">Aktif</string>
+    <string name="dashboard_upcoming_7_days">Yaklaşan 7 Gün</string>
+    <string name="dashboard_latest_price_change">Son Fiyat Değişimi</string>
+    <string name="dashboard_no_upcoming">Önümüzdeki 7 günde yenilenecek ödeme yok.</string>
+    <string name="dashboard_no_price_change">Henüz kayıtlı fiyat değişimi yok.</string>
+    <string name="dashboard_empty_title">Henüz abonelik eklenmedi</string>
+    <string name="dashboard_empty_subtitle">Tekrarlayan ödemelerini takip etmek ve gereksiz harcamaları yakalamak için ilk aboneliğini ekle.</string>
+    <string name="dashboard_quick_start">Hızlı Şablonlarla Başla</string>
+
+    <!-- Filtreler ve Durum -->
+    <string name="filter_all">Tümü</string>
+    <string name="status_active">Aktif</string>
+    <string name="status_paused">Donduruldu</string>
+    <string name="status_canceled">İptal Edildi</string>
+    <string name="cycle_monthly">Aylık</string>
+    <string name="cycle_yearly">Yıllık</string>
+    <string name="search_placeholder">Abonelik ara...</string>
+
+    <!-- Bildirim ve Hatırlatıcı -->
+    <string name="notification_channel_name">Yenileme Hatırlatıcıları</string>
+    <string name="notification_channel_desc">Yaklaşan abonelik yenileme tarihleri için günlük hatırlatma bildirimleri.</string>
+    <string name="permission_warning_title">Bildirim izni kapalı</string>
+    <string name="permission_warning_body">Yenileme tarihlerinden önce hatırlatma alabilmek için bildirim izni ver. İzin kapalı olsa bile uygulama tüm özellikleri ile çalışmaya devam eder.</string>
+    <string name="permission_grant_action">İzin Ver</string>
+    <string name="permission_settings_action">Ayarları Aç</string>
+
+    <!-- Fatura / Dekont OCR -->
+    <string name="nav_scan_invoice">Fatura Tara</string>
+    <string name="scan_screen_title">Fatura &amp; Dekont Tara</string>
+    <string name="scan_pick_gallery">Galeriden Seç</string>
+    <string name="scan_open_camera">Kamera ile Çek</string>
+    <string name="scan_pick_pdf">PDF Seç</string>
+    <string name="scan_paste_text">Metin Yapıştır</string>
+    <string name="scan_loading_title">Fatura okunuyor...</string>
+    <string name="scan_loading_subtitle">Cihaz içi OCR metni çıkarıyor ve tutar/tarih alanlarını ayrıştırıyor.</string>
+    <string name="scan_camera_denied_title">Kamera izni verilmedi</string>
+    <string name="scan_camera_denied_body">Fotoğraf çekmek yerine galeriden veya PDF dosyasından seçim yapabilir ya da ayarlardan kamera iznini açabilirsin.</string>
+    <string name="scan_empty_ocr_warning">Okunamadı, manuel girin.</string>
+    <string name="scan_low_confidence_hint">Düşük güven — lütfen kontrol et</string>
+    <string name="scan_raw_text_title">Ham OCR Metnini Göster</string>
+    <string name="scan_action_confirm_create">Yeni Abonelik Olarak Kaydet</string>
+    <string name="scan_action_confirm_update">Mevcut Aboneliği Güncelle</string>
+    <string name="scan_download_sample_pdf">Örnek PDF İndir</string>
+    <string name="scan_download_sample_png">Örnek PNG İndir</string>
+</resources>
