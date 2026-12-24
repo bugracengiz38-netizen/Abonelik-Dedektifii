@@ -1,0 +1,7 @@
+{
+  "functions": {
+    "api/scan-invoice.ts": {
+      "maxDuration": 60
+    }
+  }
+}

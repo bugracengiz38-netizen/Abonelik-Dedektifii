@@ -37,6 +37,10 @@ import {
   parseInvoiceText,
 } from '../domain/invoiceParser.ts';
 import { downloadSampleInvoicePdf, downloadSampleInvoicePng } from '../domain/sampleInvoice.ts';
+import {
+  extractTextLocallyFromImage,
+  extractTextLocallyFromPdf,
+} from '../domain/localInvoiceOcr.ts';
 import { PriceDeltaLabel } from './ui.tsx';
 
 type ApplyAction = 'CREATE_NEW' | 'UPDATE_EXISTING';
@@ -210,12 +214,33 @@ async function prepareImageForScan(file: File): Promise<PreparedUpload> {
 }
 
 function getHttpErrorFallback(status: number): string {
-  if (status === 413) return 'Dosya boyutu çok büyük. Daha küçük bir fotoğraf veya PDF seç.';
-  if (status === 429) return 'Fatura okuma servisi şu anda yoğun. Biraz sonra tekrar dene veya metin yapıştır.';
-  if (status === 502 || status === 503 || status === 504) {
-    return 'Fatura okuma servisine şu anda ulaşılamadı. Lütfen tekrar dene veya metin yapıştır.';
+  if (status === 404) {
+    return 'Sunucu rotası bulunamadı (404). /api/scan-invoice bu ortamda yayında değil.';
   }
-  return 'Belge okunamadı. Metin yapıştırarak veya manuel olarak devam edebilirsin.';
+  if (status === 405) {
+    return 'Sunucu bu istek yöntemini kabul etmedi (405).';
+  }
+  if (status === 413) {
+    return 'Dosya boyutu sunucu limitini aştı (413).';
+  }
+  if (status === 429) {
+    return 'Fatura okuma servisi kota limitine ulaştı (429).';
+  }
+  if (status === 502 || status === 503 || status === 504) {
+    return `Fatura okuma servisi şu anda kullanılamıyor (${status}).`;
+  }
+  return `Sunucu hatası (${status}).`;
+}
+
+function shouldTryLocalFallback(status: number | null): boolean {
+  return (
+    status === null ||
+    status === 404 ||
+    status === 405 ||
+    status === 413 ||
+    status === 429 ||
+    status >= 500
+  );
 }
 
 export function ScanInvoiceView({
@@ -236,6 +261,7 @@ export function ScanInvoiceView({
   } | null>(null);
   const [review, setReview] = useState<ReviewFormState | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [previewFailed, setPreviewFailed] = useState(false);
   const [showRawText, setShowRawText] = useState(false);
   const [showPasteModal, setShowPasteModal] = useState(false);
@@ -281,6 +307,40 @@ export function ScanInvoiceView({
     setScanError(null);
   };
 
+  const runLocalFallback = async (
+    file: File,
+    isPdf: boolean,
+    previewUrl: string | null,
+    realApiError: string
+  ) => {
+    setScanning({
+      phaseLabel: isPdf
+        ? 'API yanıt vermedi, cihaz içinde PDF metni okunuyor...'
+        : 'API yanıt vermedi, cihaz içi OCR hazırlanıyor...',
+      previewUrl,
+      previewIsPdf: isPdf,
+    });
+
+    try {
+      const localResult = isPdf
+        ? await extractTextLocallyFromPdf(file, (phaseLabel) =>
+            setScanning({ phaseLabel, previewUrl, previewIsPdf: isPdf })
+          )
+        : await extractTextLocallyFromImage(file, previewUrl, (phaseLabel) =>
+            setScanning({ phaseLabel, previewUrl, previewIsPdf: isPdf })
+          );
+
+      const localDraft = parseInvoiceText(localResult.rawText, localResult.methodLabel);
+      setScanning(null);
+      setFallbackNotice(`${realApiError} ${localResult.methodLabel} ile devam edildi.`);
+      buildReviewFromDraft(localDraft, previewUrl, isPdf);
+    } catch (localErr: unknown) {
+      setScanning(null);
+      const localMsg = localErr instanceof Error ? localErr.message : 'Cihaz içi okuma başarısız.';
+      setScanError(`${realApiError} Cihaz içi yedek okuma da başarısız oldu (${localMsg}).`);
+    }
+  };
+
   const handleFileSelected = async (file: File | undefined, sourceLabel: string) => {
     if (!file) return;
     if (file.size === 0) {
@@ -291,6 +351,7 @@ export function ScanInvoiceView({
     const inferredMime = inferMimeTypeFromFile(file);
     const isPdf = inferredMime === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
     setScanError(null);
+    setFallbackNotice(null);
     setPreviewFailed(false);
 
     if (isPdf && file.size > MAX_PDF_BYTES) {
@@ -306,11 +367,11 @@ export function ScanInvoiceView({
       previewIsPdf: isPdf,
     });
 
+    let prepared: PreparedUpload | null = null;
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), CLIENT_SCAN_TIMEOUT_MS);
 
     try {
-      let prepared: PreparedUpload;
       if (isPdf) {
         const { base64 } = await readFileAsBase64(file);
         prepared = { base64, mimeType: 'application/pdf', previewUrl: null };
@@ -345,8 +406,14 @@ export function ScanInvoiceView({
       }
 
       if (!response.ok || !result) {
+        window.clearTimeout(timeoutId);
+        const realError = result?.error ?? getHttpErrorFallback(response.status);
+        if (shouldTryLocalFallback(response.status)) {
+          await runLocalFallback(file, isPdf, prepared.previewUrl, realError);
+          return;
+        }
         setScanning(null);
-        setScanError(result?.error ?? getHttpErrorFallback(response.status));
+        setScanError(realError);
         return;
       }
 
@@ -441,14 +508,19 @@ export function ScanInvoiceView({
       setScanning(null);
       buildReviewFromDraft(mergedDraft, prepared.previewUrl, isPdf);
     } catch (err: unknown) {
-      setScanning(null);
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        setScanError('Fatura okuma zaman aşımına uğradı. Lütfen tekrar dene veya daha küçük bir dosya seç.');
-      } else if (err instanceof Error && err.message && err.message !== 'Failed to fetch') {
-        setScanError(err.message);
-      } else {
-        setScanError('Dosya işlenirken bir bağlantı hatası oluştu. İnternetini kontrol edip tekrar dene veya manuel gir.');
+      window.clearTimeout(timeoutId);
+      const isTimeout = err instanceof DOMException && err.name === 'AbortError';
+      const realError = isTimeout
+        ? 'Fatura okuma isteği zaman aşımına uğradı.'
+        : err instanceof Error && err.message && err.message !== 'Failed to fetch'
+          ? `Sunucu bağlantı hatası: ${err.message}`
+          : 'Sunucuya ulaşılamadı (ağ hatası).';
+      if (prepared && shouldTryLocalFallback(null)) {
+        await runLocalFallback(file, isPdf, prepared.previewUrl, realError);
+        return;
       }
+      setScanning(null);
+      setScanError(realError);
     } finally {
       window.clearTimeout(timeoutId);
     }
@@ -510,6 +582,8 @@ export function ScanInvoiceView({
     setReview(null);
     setScanning(null);
     setScanError(null);
+    setFallbackNotice(null);
+    setPreviewFailed(false);
   };
 
   return (
@@ -544,8 +618,9 @@ export function ScanInvoiceView({
         accept="application/pdf,.pdf"
         className="hidden"
         onChange={(e) => {
-          void handleFileSelected(e.target.files?.[0], 'PDF Belgesi');
+          const selected = e.target.files?.[0];
           e.target.value = '';
+          void handleFileSelected(selected, 'PDF Belgesi');
         }}
       />
 
@@ -571,6 +646,21 @@ export function ScanInvoiceView({
           </button>
         )}
       </div>
+
+      {/* API Fallback Notice (keeps real backend error visible) */}
+      {fallbackNotice && (
+        <div className="bg-[#291e09] border border-[#f59e0b]/45 rounded-2xl p-4 flex items-start justify-between gap-3">
+          <p className="text-xs sm:text-sm text-[#fde68a] leading-relaxed">{fallbackNotice}</p>
+          <button
+            type="button"
+            onClick={() => setFallbackNotice(null)}
+            aria-label="Uyarıyı kapat"
+            className="text-[#f59e0b] hover:text-[#fde68a] shrink-0 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Error State */}
       {scanError && (
