@@ -510,11 +510,15 @@ export function ScanInvoiceView({
     } catch (err: unknown) {
       window.clearTimeout(timeoutId);
       const isTimeout = err instanceof DOMException && err.name === 'AbortError';
+      const rawMessage = err instanceof Error ? err.message : '';
+      const isNetworkDrop = rawMessage === 'Failed to fetch' || rawMessage === 'Load failed';
       const realError = isTimeout
         ? 'Fatura okuma isteği zaman aşımına uğradı.'
-        : err instanceof Error && err.message && err.message !== 'Failed to fetch'
-          ? `Sunucu bağlantı hatası: ${err.message}`
-          : 'Sunucuya ulaşılamadı (ağ hatası).';
+        : isNetworkDrop
+          ? `Sunucuya ulaşılamadı (${rawMessage}).`
+          : rawMessage
+            ? `Sunucu bağlantı hatası: ${rawMessage}`
+            : 'Sunucuya ulaşılamadı (ağ hatası).';
       if (prepared && shouldTryLocalFallback(null)) {
         await runLocalFallback(file, isPdf, prepared.previewUrl, realError);
         return;

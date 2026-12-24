@@ -367,6 +367,9 @@ export async function scanInvoiceWithGemini(body: ScanInvoiceRequestBody | null 
 function sendJson(res: ServerlessResponse, status: number, payload: Record<string, unknown>): void {
   if (typeof res.setHeader === 'function') {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   }
   if (typeof res.status === 'function') {
     const nextRes = res.status(status);
@@ -391,13 +394,12 @@ async function readRawRequestBody(req: ServerlessRequest): Promise<string> {
       resolve('');
       return;
     }
-    const chunks: string[] = [];
+    const chunks: Buffer[] = [];
     req.on('data', (chunk) => {
-      if (chunk !== undefined && chunk !== null) {
-        chunks.push(String(chunk));
-      }
+      if (chunk === undefined || chunk === null) return;
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8'));
     });
-    req.on('end', () => resolve(chunks.join('')));
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error', (err) => reject(err));
   });
 }

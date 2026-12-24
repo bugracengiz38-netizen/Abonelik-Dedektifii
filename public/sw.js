@@ -1,4 +1,4 @@
-const CACHE_NAME = 'abonelik-dedektifi-v1';
+const CACHE_NAME = 'abonelik-dedektifi-v2';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -27,20 +27,32 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
+function isScriptOrStylePath(pathname) {
+  return (
+    pathname.endsWith('.js') ||
+    pathname.endsWith('.mjs') ||
+    pathname.endsWith('.css') ||
+    pathname.endsWith('.wasm')
+  );
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  if (url.pathname.startsWith('/api/')) return;
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/')) return;
+  if (url.pathname === '/pdf.worker.min.js' || url.pathname.startsWith('/tesseract/')) return;
 
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: 'no-store' })
         .then((response) => {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          if (response.ok) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          }
           return response;
         })
         .catch(() => caches.match('/') || caches.match('/index.html'))
@@ -53,7 +65,11 @@ self.addEventListener('fetch', (event) => {
       if (cached) return cached;
       return fetch(request)
         .then((response) => {
-          if (response.ok && (url.pathname.startsWith('/assets/') || url.pathname.endsWith('.png'))) {
+          const contentType = (response.headers.get('content-type') || '').toLowerCase();
+          const isValidAsset =
+            response.ok &&
+            (!isScriptOrStylePath(url.pathname) || !contentType.includes('text/html'));
+          if (isValidAsset && (url.pathname.startsWith('/assets/') || url.pathname.endsWith('.png'))) {
             const clone = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
           }

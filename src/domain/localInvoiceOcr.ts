@@ -1,7 +1,10 @@
 /**
- * Client-side fallback invoice reader (PDF text extraction via pdfjs-dist + on-device OCR via tesseract.js).
- * Used when the server /api/scan-invoice endpoint is unreachable (e.g. 404 on static hosts or offline).
+ * Client-side fallback invoice reader (PDF text extraction via pdfjs-dist legacy build + on-device OCR via tesseract.js).
+ * Uses static imports and same-origin .js worker scripts so iPhone Safari never fails with
+ * "Importing a module script failed." when dynamic chunks or .mjs MIME types are rejected.
  */
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { createWorker } from 'tesseract.js';
 
 export interface LocalReadResult {
   rawText: string;
@@ -12,6 +15,21 @@ type ProgressCallback = (phaseLabel: string) => void;
 
 const MAX_PDF_PAGES_TO_READ = 3;
 const MAX_PDF_PAGES_TO_OCR = 2;
+
+let pdfWorkerConfigured = false;
+
+function getSameOriginUrl(path: string): string {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return new URL(path, window.location.origin).href;
+  }
+  return path;
+}
+
+function ensurePdfWorkerConfigured(): void {
+  if (pdfWorkerConfigured) return;
+  pdfjsLib.GlobalWorkerOptions.workerSrc = getSameOriginUrl('/pdf.worker.min.js');
+  pdfWorkerConfigured = true;
+}
 
 function groupPdfItemsIntoLines(items: unknown[]): string {
   const positioned: Array<{ x: number; y: number; text: string }> = [];
@@ -54,35 +72,33 @@ function groupPdfItemsIntoLines(items: unknown[]): string {
   return lines.join('\n').trim();
 }
 
-async function loadPdfJs() {
-  const [pdfjs, workerModule] = await Promise.all([
-    import('pdfjs-dist'),
-    import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
-  ]);
-  pdfjs.GlobalWorkerOptions.workerSrc = workerModule.default;
-  return pdfjs;
-}
-
 async function runTesseractOcr(
   source: HTMLCanvasElement | Blob | string,
   onProgress?: ProgressCallback,
   prefix = 'Cihaz içi OCR çalıştırılıyor'
 ): Promise<string> {
-  const { createWorker } = await import('tesseract.js');
   const logger = (info: { status?: string; progress?: number }) => {
     if (!onProgress) return;
     if (info.status === 'recognizing text' && typeof info.progress === 'number') {
       onProgress(`${prefix} (%${Math.round(info.progress * 100)})...`);
     } else if (info.status === 'loading language traineddata') {
       onProgress('OCR dil paketi yükleniyor...');
+    } else if (info.status === 'loading tesseract core') {
+      onProgress('OCR motoru hazırlanıyor...');
     }
+  };
+
+  const workerOptions = {
+    workerPath: getSameOriginUrl('/tesseract/worker.min.js'),
+    workerBlobURL: false,
+    logger,
   };
 
   let worker;
   try {
-    worker = await createWorker('tur+eng', undefined, { logger });
+    worker = await createWorker('tur+eng', undefined, workerOptions);
   } catch {
-    worker = await createWorker('eng', undefined, { logger });
+    worker = await createWorker('eng', undefined, workerOptions);
   }
 
   try {
@@ -98,9 +114,13 @@ export async function extractTextLocallyFromPdf(
   onProgress?: ProgressCallback
 ): Promise<LocalReadResult> {
   onProgress?.('Cihaz içinde PDF metni okunuyor...');
-  const pdfjs = await loadPdfJs();
+  ensurePdfWorkerConfigured();
+
   const data = new Uint8Array(await file.arrayBuffer());
-  const loadingTask = pdfjs.getDocument({ data });
+  const loadingTask = pdfjsLib.getDocument({
+    data,
+    useWorkerFetch: false,
+  });
   const pdfDoc = await loadingTask.promise;
 
   try {
