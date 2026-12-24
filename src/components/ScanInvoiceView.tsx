@@ -387,6 +387,8 @@ export function ScanInvoiceView({
       const response = await fetch('/api/scan-invoice', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        cache: 'no-store',
         body: JSON.stringify({
           mimeType: prepared.mimeType,
           fileName: file.name,

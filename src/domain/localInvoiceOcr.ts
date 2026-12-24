@@ -1,9 +1,10 @@
 /**
- * Client-side fallback invoice reader (PDF text extraction via pdfjs-dist legacy build + on-device OCR via tesseract.js).
- * Uses static imports and same-origin .js worker scripts so iPhone Safari never fails with
- * "Importing a module script failed." when dynamic chunks or .mjs MIME types are rejected.
+ * Client-side fallback invoice reader (in-thread pdfjs-dist legacy build + same-origin tesseract.js OCR).
+ * Bundles the pdfjs worker directly on-thread via globalThis.pdfjsWorker and serves tesseract worker/core
+ * from same-origin /tesseract/*.js files so iPhone Safari never fails with "Importing a module script failed."
  */
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import * as pdfjsWorker from 'pdfjs-dist/legacy/build/pdf.worker.mjs';
 import { createWorker } from 'tesseract.js';
 
 export interface LocalReadResult {
@@ -27,7 +28,9 @@ function getSameOriginUrl(path: string): string {
 
 function ensurePdfWorkerConfigured(): void {
   if (pdfWorkerConfigured) return;
-  pdfjsLib.GlobalWorkerOptions.workerSrc = getSameOriginUrl('/pdf.worker.min.js');
+  // Assigning globalThis.pdfjsWorker forces pdfjs-dist v6 to run its worker handler in-thread
+  // without spawning a module Worker or calling dynamic import(workerSrc).
+  (globalThis as Record<string, unknown>).pdfjsWorker = pdfjsWorker;
   pdfWorkerConfigured = true;
 }
 
@@ -88,8 +91,11 @@ async function runTesseractOcr(
     }
   };
 
+  // Serve both worker script and self-contained WASM core from same-origin /tesseract/
+  // with workerBlobURL: false so Safari never fails on blob/module/CDN worker scripts.
   const workerOptions = {
     workerPath: getSameOriginUrl('/tesseract/worker.min.js'),
+    corePath: getSameOriginUrl('/tesseract/tesseract-core-lstm.wasm.js'),
     workerBlobURL: false,
     logger,
   };

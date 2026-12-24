@@ -13,6 +13,9 @@ interface ImportMeta {
 }
 
 declare module '*.css' {}
+declare module 'pdfjs-dist/legacy/build/pdf.worker.mjs' {
+  export const WorkerMessageHandler: unknown;
+}
 declare module '*.svg' {
   const src: string;
   export default src;

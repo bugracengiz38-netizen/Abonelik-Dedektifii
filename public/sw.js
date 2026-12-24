@@ -1,4 +1,4 @@
-const CACHE_NAME = 'abonelik-dedektifi-v2';
+const CACHE_NAME = 'abonelik-dedektifi-v3';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -43,7 +43,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
-  if (url.pathname === '/pdf.worker.min.js' || url.pathname.startsWith('/tesseract/')) return;
+  if (url.pathname.startsWith('/tesseract/')) return;
 
   if (request.mode === 'navigate') {
     event.respondWith(
