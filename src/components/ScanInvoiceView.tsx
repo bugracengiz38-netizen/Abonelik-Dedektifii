@@ -104,20 +104,118 @@ interface ServerScanResponse {
   error?: string;
 }
 
+const MAX_IMAGE_DIMENSION = 1600;
+const MAX_PDF_BYTES = 12 * 1024 * 1024;
+const MAX_FALLBACK_IMAGE_BYTES = 12 * 1024 * 1024;
+const CLIENT_SCAN_TIMEOUT_MS = 55000;
+
+interface PreparedUpload {
+  base64: string;
+  mimeType: string;
+  previewUrl: string | null;
+}
+
+function inferMimeTypeFromFile(file: File): string {
+  const raw = (file.type || '').trim().toLowerCase().split(';')[0];
+  if (raw === 'image/jpg') return 'image/jpeg';
+  if (raw && raw !== 'application/octet-stream') return raw;
+  const name = file.name.toLowerCase();
+  if (name.endsWith('.pdf')) return 'application/pdf';
+  if (name.endsWith('.png')) return 'image/png';
+  if (name.endsWith('.webp')) return 'image/webp';
+  if (name.endsWith('.heic')) return 'image/heic';
+  if (name.endsWith('.heif')) return 'image/heif';
+  return 'image/jpeg';
+}
+
+function stripDataUrlPrefix(dataUrl: string): string {
+  const commaIndex = dataUrl.indexOf(',');
+  return commaIndex >= 0 ? dataUrl.slice(commaIndex + 1) : dataUrl;
+}
+
 function readFileAsBase64(file: File): Promise<{ base64: string; dataUrl: string }> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-      const commaIndex = dataUrl.indexOf(',');
       resolve({
-        base64: commaIndex >= 0 ? dataUrl.slice(commaIndex + 1) : dataUrl,
+        base64: stripDataUrlPrefix(dataUrl),
         dataUrl,
       });
     };
     reader.onerror = () => reject(new Error('Dosya okunamadı.'));
     reader.readAsDataURL(file);
   });
+}
+
+function loadImageElement(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Görsel çözümlenemedi.'));
+    img.src = src;
+  });
+}
+
+async function prepareImageForScan(file: File): Promise<PreparedUpload> {
+  const fallbackMime = inferMimeTypeFromFile(file);
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await loadImageElement(objectUrl);
+    const width = img.naturalWidth || img.width;
+    const height = img.naturalHeight || img.height;
+    if (!width || !height) {
+      throw new Error('Geçersiz görsel boyutu.');
+    }
+
+    const largestSide = Math.max(width, height);
+    const scale = largestSide > MAX_IMAGE_DIMENSION ? MAX_IMAGE_DIMENSION / largestSide : 1;
+    const targetW = Math.max(1, Math.round(width * scale));
+    const targetH = Math.max(1, Math.round(height * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas kullanılamadı.');
+    }
+
+    // Fill white background so transparent PNGs stay legible after JPEG conversion
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+
+    // Keep sharp OCR text while shrinking 12MP-48MP iPhone photos from ~8MB to ~200-350KB
+    const quality = largestSide > MAX_IMAGE_DIMENSION ? 0.85 : 0.88;
+    const jpegDataUrl = canvas.toDataURL('image/jpeg', quality);
+    return {
+      base64: stripDataUrlPrefix(jpegDataUrl),
+      mimeType: 'image/jpeg',
+      previewUrl: jpegDataUrl,
+    };
+  } catch {
+    if (file.size > MAX_FALLBACK_IMAGE_BYTES) {
+      throw new Error('Görsel boyutu çok büyük ve küçültülemedi. Lütfen ekran görüntüsü veya daha küçük bir JPEG/PNG seç.');
+    }
+    const { base64, dataUrl } = await readFileAsBase64(file);
+    return {
+      base64,
+      mimeType: fallbackMime,
+      previewUrl: fallbackMime === 'image/heic' || fallbackMime === 'image/heif' ? null : dataUrl,
+    };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function getHttpErrorFallback(status: number): string {
+  if (status === 413) return 'Dosya boyutu çok büyük. Daha küçük bir fotoğraf veya PDF seç.';
+  if (status === 429) return 'Fatura okuma servisi şu anda yoğun. Biraz sonra tekrar dene veya metin yapıştır.';
+  if (status === 502 || status === 503 || status === 504) {
+    return 'Fatura okuma servisine şu anda ulaşılamadı. Lütfen tekrar dene veya metin yapıştır.';
+  }
+  return 'Belge okunamadı. Metin yapıştırarak veya manuel olarak devam edebilirsin.';
 }
 
 export function ScanInvoiceView({
@@ -138,6 +236,7 @@ export function ScanInvoiceView({
   } | null>(null);
   const [review, setReview] = useState<ReviewFormState | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
+  const [previewFailed, setPreviewFailed] = useState(false);
   const [showRawText, setShowRawText] = useState(false);
   const [showPasteModal, setShowPasteModal] = useState(false);
   const [pastedText, setPastedText] = useState('');
@@ -184,90 +283,126 @@ export function ScanInvoiceView({
 
   const handleFileSelected = async (file: File | undefined, sourceLabel: string) => {
     if (!file) return;
-    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    if (file.size === 0) {
+      setScanError('Seçilen dosya boş görünüyor. Lütfen başka bir dosya seç.');
+      return;
+    }
+
+    const inferredMime = inferMimeTypeFromFile(file);
+    const isPdf = inferredMime === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
     setScanError(null);
+    setPreviewFailed(false);
+
+    if (isPdf && file.size > MAX_PDF_BYTES) {
+      setScanError('PDF dosyası çok büyük (en fazla 12 MB). Daha küçük bir PDF yükleyebilir veya ekran görüntüsü alabilirsin.');
+      return;
+    }
+
+    setScanning({
+      phaseLabel: isPdf
+        ? 'PDF belgesi okunuyor ve alanlar ayrıştırılıyor...'
+        : `${sourceLabel} hazırlanıyor...`,
+      previewUrl: null,
+      previewIsPdf: isPdf,
+    });
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), CLIENT_SCAN_TIMEOUT_MS);
 
     try {
-      const { base64, dataUrl } = await readFileAsBase64(file);
-      const previewUrl = isPdf ? null : dataUrl;
-      setScanning({
-        phaseLabel: isPdf
-          ? 'PDF belgesi okunuyor ve alanlar ayrıştırılıyor...'
-          : `${sourceLabel} analiz ediliyor...`,
-        previewUrl,
-        previewIsPdf: isPdf,
-      });
+      let prepared: PreparedUpload;
+      if (isPdf) {
+        const { base64 } = await readFileAsBase64(file);
+        prepared = { base64, mimeType: 'application/pdf', previewUrl: null };
+      } else {
+        prepared = await prepareImageForScan(file);
+        setScanning({
+          phaseLabel: `${sourceLabel} analiz ediliyor...`,
+          previewUrl: prepared.previewUrl,
+          previewIsPdf: false,
+        });
+      }
 
       const response = await fetch('/api/scan-invoice', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          mimeType: isPdf ? 'application/pdf' : file.type || 'image/jpeg',
-          data: base64,
+          mimeType: prepared.mimeType,
+          fileName: file.name,
+          data: prepared.base64,
         }),
+        signal: controller.signal,
       });
 
-      const result = (await response.json()) as ServerScanResponse;
-      if (!response.ok) {
+      const responseText = await response.text();
+      let result: ServerScanResponse | null = null;
+      if (responseText) {
+        try {
+          result = JSON.parse(responseText) as ServerScanResponse;
+        } catch {
+          result = null;
+        }
+      }
+
+      if (!response.ok || !result) {
         setScanning(null);
-        setScanError(
-          result.error ?? 'Belge okunamadı. Metin yapıştırarak veya manuel olarak devam edebilirsin.'
-        );
+        setScanError(result?.error ?? getHttpErrorFallback(response.status));
         return;
       }
 
-      const rawText = (result.rawText ?? '').trim();
+      const rawText = typeof result.rawText === 'string' ? result.rawText.trim() : '';
       // Merge server vision output with local InvoiceParser for maximum reliability
       const localDraft = parseInvoiceText(rawText, sourceLabel);
       const today = getTodayIso();
 
-      const srvName = result.serviceName?.trim() || null;
+      const srvName = typeof result.serviceName === 'string' ? result.serviceName.trim() || null : null;
       const srvAmount =
         typeof result.amountMinor === 'number' && Number.isFinite(result.amountMinor) && result.amountMinor > 0
           ? Math.round(result.amountMinor)
           : null;
-      const srvCurrency = normalizeCurrencyCode(result.currency);
+      const srvCurrency = typeof result.currency === 'string' ? normalizeCurrencyCode(result.currency) : null;
       const srvDate =
-        typeof result.billingDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(result.billingDate)
-          ? result.billingDate
+        typeof result.billingDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(result.billingDate.trim())
+          ? result.billingDate.trim()
           : null;
+      const cycleUpper = typeof result.billingCycle === 'string' ? result.billingCycle.trim().toUpperCase() : '';
       const srvCycle =
-        result.billingCycle === 'YEARLY'
+        cycleUpper === 'YEARLY'
           ? BillingCycle.YEARLY
-          : result.billingCycle === 'MONTHLY'
+          : cycleUpper === 'MONTHLY'
             ? BillingCycle.MONTHLY
             : null;
       const srvCategory =
-        typeof result.category === 'string' && ALL_CATEGORIES.includes(result.category)
-          ? result.category
+        typeof result.category === 'string' && ALL_CATEGORIES.includes(result.category.trim())
+          ? result.category.trim()
           : localDraft.suggestedCategory;
 
       const sConf =
-        typeof result.serviceConfidence === 'number'
+        typeof result.serviceConfidence === 'number' && Number.isFinite(result.serviceConfidence)
           ? result.serviceConfidence
           : srvName
             ? 0.85
             : localDraft.serviceName.confidence;
       const aConf =
-        typeof result.amountConfidence === 'number'
+        typeof result.amountConfidence === 'number' && Number.isFinite(result.amountConfidence)
           ? result.amountConfidence
           : srvAmount
             ? 0.85
             : localDraft.amountMinor.confidence;
       const dConf =
-        typeof result.dateConfidence === 'number'
+        typeof result.dateConfidence === 'number' && Number.isFinite(result.dateConfidence)
           ? result.dateConfidence
           : srvDate
             ? 0.85
             : localDraft.billingDate.confidence;
       const cConf =
-        typeof result.currencyConfidence === 'number'
+        typeof result.currencyConfidence === 'number' && Number.isFinite(result.currencyConfidence)
           ? result.currencyConfidence
           : srvCurrency
             ? 0.85
             : localDraft.currency.confidence;
       const cyConf =
-        typeof result.cycleConfidence === 'number'
+        typeof result.cycleConfidence === 'number' && Number.isFinite(result.cycleConfidence)
           ? result.cycleConfidence
           : srvCycle
             ? 0.8
@@ -304,10 +439,18 @@ export function ScanInvoiceView({
       };
 
       setScanning(null);
-      buildReviewFromDraft(mergedDraft, previewUrl, isPdf);
-    } catch {
+      buildReviewFromDraft(mergedDraft, prepared.previewUrl, isPdf);
+    } catch (err: unknown) {
       setScanning(null);
-      setScanError('Dosya işlenirken bir hata oluştu. Lütfen tekrar dene veya manuel gir.');
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setScanError('Fatura okuma zaman aşımına uğradı. Lütfen tekrar dene veya daha küçük bir dosya seç.');
+      } else if (err instanceof Error && err.message && err.message !== 'Failed to fetch') {
+        setScanError(err.message);
+      } else {
+        setScanError('Dosya işlenirken bir bağlantı hatası oluştu. İnternetini kontrol edip tekrar dene veya manuel gir.');
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
     }
   };
 
@@ -375,11 +518,12 @@ export function ScanInvoiceView({
       <input
         ref={galleryInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*,.heic,.heif"
         className="hidden"
         onChange={(e) => {
-          void handleFileSelected(e.target.files?.[0], 'Görsel');
+          const selected = e.target.files?.[0];
           e.target.value = '';
+          void handleFileSelected(selected, 'Görsel');
         }}
       />
       <input
@@ -389,8 +533,9 @@ export function ScanInvoiceView({
         capture="environment"
         className="hidden"
         onChange={(e) => {
-          void handleFileSelected(e.target.files?.[0], 'Kamera fotoğrafı');
+          const selected = e.target.files?.[0];
           e.target.value = '';
+          void handleFileSelected(selected, 'Kamera fotoğrafı');
         }}
       />
       <input
@@ -554,19 +699,24 @@ export function ScanInvoiceView({
       {/* SCANNING: Loading & Preview */}
       {scanning && (
         <section className="bg-[#0f0f12] border border-[#26262e] rounded-3xl p-6 flex flex-col items-center text-center">
-          {scanning.previewUrl ? (
+          {scanning.previewUrl && !previewFailed ? (
             <div className="w-full h-56 rounded-2xl bg-black border border-[#26262e] overflow-hidden flex items-center justify-center mb-5">
               <img
                 src={scanning.previewUrl}
                 alt="Seçilen fatura önizlemesi"
                 className="max-h-full max-w-full object-contain"
+                onError={() => setPreviewFailed(true)}
               />
             </div>
-          ) : scanning.previewIsPdf ? (
+          ) : (
             <div className="w-16 h-16 rounded-2xl bg-[#17171c] text-[#a1a1af] flex items-center justify-center mb-4">
-              <FileText className="w-8 h-8" />
+              {scanning.previewIsPdf ? (
+                <FileText className="w-8 h-8" />
+              ) : (
+                <ImageIcon className="w-8 h-8" />
+              )}
             </div>
-          ) : null}
+          )}
           <Loader2 className="w-8 h-8 text-[#22c55e] animate-spin" />
           <h2 className="mt-4 font-display text-lg font-semibold text-[#f4f4f6]">
             Fatura okunuyor...
@@ -578,12 +728,13 @@ export function ScanInvoiceView({
       {/* REVIEW: Confirm Extracted Fields */}
       {review && (
         <div className="space-y-4">
-          {review.previewUrl && (
+          {review.previewUrl && !previewFailed && (
             <div className="bg-[#0f0f12] border border-[#26262e] rounded-2xl p-2.5 flex items-center justify-center h-48 overflow-hidden">
               <img
                 src={review.previewUrl}
                 alt="Taranan fatura önizlemesi"
                 className="max-h-full max-w-full object-contain rounded-xl"
+                onError={() => setPreviewFailed(true)}
               />
             </div>
           )}
